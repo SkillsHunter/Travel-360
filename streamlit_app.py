@@ -103,6 +103,11 @@ st.caption(
     "Autonomous Enterprise Logistics & Compliance Platform"
 )
 
+st.warning(
+    "This is a public demo. Please use made-up details, "
+    "never a real passport number."
+)
+
 st.divider()
 
 # KPI ROW
@@ -216,7 +221,7 @@ if user_prompt:
         st.session_state.chat_stage = "passport"
 
         response_text = (
-            "Please enter your passport number."
+            "Please enter a made-up passport number (example: K1234567)."
         )
 
     # STAGE 2
@@ -228,7 +233,7 @@ if user_prompt:
         st.session_state.chat_stage = "member_id"
 
         response_text = (
-            "Please enter your member ID."
+            "Please enter a made-up member ID (example: MEM8821)."
         )
 
     # STAGE 3

@@ -7,8 +7,7 @@ AI-powered enterprise travel concierge platform focused on privacy, governance, 
 Frontend Dashboard:  
 https://travel-360.streamlit.app/
 
-Backend API Docs:  
-https://travel-360.onrender.com/docs
+This is a public demo. Use made-up traveler details, never a real passport number.
 
 ---
 

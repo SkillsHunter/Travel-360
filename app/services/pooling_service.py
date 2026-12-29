@@ -1,59 +1,27 @@
-from sqlalchemy import text
+from datetime import timedelta
+
+from app.models.travel_request import TravelRequest
+
+POOLING_WINDOW = timedelta(minutes=30)
 
 
-def find_pooling_matches(db):
+def count_pooling_partners(db, request):
+    """Count requests that could share a ride with this one: same airport
+    and travel date, another company, made at most 30 minutes apart.
 
-    query = text("""
+    Only compares with the given request, never all requests with each other.
+    """
 
-    WITH AirportPairs AS (
-
-        SELECT
-
-            Person_A.request_id AS ID_A,
-            Person_A.company_id AS Company_A,
-            Person_A.request_time AS Time_A,
-
-            Person_B.request_id AS ID_B,
-            Person_B.company_id AS Company_B,
-            Person_B.request_time AS Time_B,
-
-            Person_A.airport_code
-
-        FROM travel_requests AS Person_A
-
-        JOIN travel_requests AS Person_B
-        
-        ON Person_A.airport_code = Person_B.airport_code
-        AND Person_A.travel_date = Person_B.travel_date
-        AND Person_A.request_id < Person_B.request_id
-
-    ),
-
-    ValidPartners AS (
-
-        SELECT *
-        FROM AirportPairs
-
-        WHERE Company_A < Company_B
-
+    return (
+        db.query(TravelRequest)
+        .filter(
+            TravelRequest.airport_code == request.airport_code,
+            TravelRequest.travel_date == request.travel_date,
+            TravelRequest.company_id != request.company_id,
+            TravelRequest.request_time.between(
+                request.request_time - POOLING_WINDOW,
+                request.request_time + POOLING_WINDOW
+            )
+        )
+        .count()
     )
-
-    SELECT *
-
-    FROM ValidPartners
-
-    WHERE
-
-    ABS(
-        EXTRACT(
-            EPOCH FROM (Time_A - Time_B)
-        ) / 60
-    ) <= 30
-
-    """)
-
-    result = db.execute(query)
-
-    rows = result.fetchall()
-
-    return rows

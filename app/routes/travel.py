@@ -1,5 +1,8 @@
 import os
 import secrets
+import threading
+import time
+from collections import deque
 from datetime import date
 from typing import Optional
 
@@ -8,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.models.travel_request import TravelRequest
-from app.services.pooling_service import find_pooling_matches
+from app.services.pooling_service import count_pooling_partners
 
 from app.db.database import get_db
 
@@ -22,17 +25,55 @@ from app.services.esg_service import (
 router = APIRouter()
 
 
-# Optional shared key. When TRAVEL360_API_KEY is set on the server,
-# every /search call must send it in the X-API-Key header.
+# Shared key that every /search call must send in the X-API-Key header.
+# Without it /search stays closed, unless TRAVEL360_DEV=1 (local use only).
 API_KEY = os.getenv("TRAVEL360_API_KEY")
+DEV_MODE = os.getenv("TRAVEL360_DEV") == "1"
 
 
 def require_api_key(x_api_key: Optional[str] = Header(default=None)):
 
-    if API_KEY and not (
-        x_api_key and secrets.compare_digest(x_api_key, API_KEY)
+    if not API_KEY:
+
+        if DEV_MODE:
+            return
+
+        raise HTTPException(
+            status_code=503,
+            detail="Search is closed: TRAVEL360_API_KEY is not set"
+        )
+
+    if not (
+        x_api_key
+        and secrets.compare_digest(x_api_key.encode(), API_KEY.encode())
     ):
         raise HTTPException(status_code=401, detail="Invalid API key")
+
+
+# One limit for the whole server: all visitors arrive through the Streamlit
+# app, so they share its address and a per-IP limit would not separate them.
+SEARCHES_PER_MINUTE = int(os.getenv("SEARCHES_PER_MINUTE", "30"))
+
+_recent_searches = deque()
+_recent_lock = threading.Lock()
+
+
+def limit_searches():
+
+    now = time.monotonic()
+
+    with _recent_lock:
+
+        while _recent_searches and now - _recent_searches[0] > 60:
+            _recent_searches.popleft()
+
+        if len(_recent_searches) >= SEARCHES_PER_MINUTE:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many searches, please wait a minute"
+            )
+
+        _recent_searches.append(now)
 
 
 class SearchRequest(BaseModel):
@@ -60,8 +101,11 @@ class SearchRequest(BaseModel):
         return value
 
 
-@router.post("/search", dependencies=[Depends(require_api_key)])
-async def search_travel(
+@router.post(
+    "/search",
+    dependencies=[Depends(require_api_key), Depends(limit_searches)]
+)
+def search_travel(
     request: SearchRequest,
     db: Session = Depends(get_db)
 ):
@@ -69,16 +113,9 @@ async def search_travel(
     payload = request.model_dump(mode="json", exclude_none=True)
 
     # -----------------------------
-    # PRIVACY SANITIZATION
-    # -----------------------------
-
-    deid = DeIdentificationService(db)
-
-    sanitized_payload = deid.sanitize(payload)
-
-    # -----------------------------
     # FLIGHT LOOKUP
     # -----------------------------
+    # Comes first, so an unknown route writes nothing to the database.
 
     route = payload["route"]
 
@@ -89,6 +126,14 @@ async def search_travel(
         return {
             "error": "No flight found"
         }
+
+    # -----------------------------
+    # PRIVACY SANITIZATION
+    # -----------------------------
+
+    deid = DeIdentificationService(db)
+
+    sanitized_payload = deid.sanitize(payload)
 
     # -----------------------------
     # STORE TRAVEL REQUEST
@@ -124,35 +169,13 @@ async def search_travel(
     # EXECUTE POOLING QUERY
     # -----------------------------
 
-    pooling_matches = find_pooling_matches(db)
+    partners = count_pooling_partners(db, new_request)
 
-    pooling_detected = (
-        len(pooling_matches) > 0
-    )
-    
-    # # COUNT UNIQUE TRAVELERS
-    # unique_travelers = set()
-    
-    # for row in pooling_matches:
-    
-    #     unique_travelers.add(row.ID_A)
-    #     unique_travelers.add(row.ID_B)
-    
-    # total_pooling_travelers = len(
-    #     unique_travelers
-    # )
+    pooling_detected = partners > 0
 
-    # COUNT UNIQUE TRAVELERS
-
-    unique_travelers = set()
-    
-    for row in pooling_matches:
-    
-        unique_travelers.add(row[0])  # ID_A
-        unique_travelers.add(row[3])  # ID_B
-    
-    total_pooling_travelers = len(
-        unique_travelers
+    # The matching travelers plus this one
+    total_pooling_travelers = (
+        partners + 1 if pooling_detected else 0
     )
 
     # -----------------------------
